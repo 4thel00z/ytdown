@@ -1,6 +1,6 @@
 //! Downloading resolved formats to disk.
 //!
-//! The [`Downloader`](crate::download::Downloader) streams a URL to a file, honouring HTTP `Range` requests
+//! The [`Downloader`] streams a URL to a file, honouring HTTP `Range` requests
 //! for resume and (optionally) parallel chunked downloads, with retries and
 //! progress reporting.
 
