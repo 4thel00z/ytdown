@@ -3,9 +3,19 @@ name: release-please
 on:
   push:
     branches: [main, master]
-  # Manual dispatch re-publishes the current master version to PyPI
-  # (e.g. when a wheel build failed during the release run).
+  # Manual dispatch re-publishes the current master version to npm and/or PyPI
+  # (e.g. when a publish job failed during the release run).
   workflow_dispatch:
+    inputs:
+      target:
+        description: "Which registry to publish"
+        type: choice
+        required: true
+        default: npm
+        options:
+          - npm
+          - pypi
+          - all
 
 permissions:
   contents: write
@@ -49,11 +59,14 @@ jobs:
 
   publish-npm:
     needs: release-please
-    if: needs.release-please.outputs.web_release_created == 'true'
+    if: >-
+      needs.release-please.outputs.web_release_created == 'true' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'npm' || inputs.target == 'all'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write   # required for npm publish --provenance
+      # Trusted Publishing (OIDC) + provenance — no NPM_TOKEN needed.
+      id-token: write
     steps:
       - uses: actions/checkout@v6
       - uses: dtolnay/rust-toolchain@stable
@@ -62,21 +75,20 @@ jobs:
       - name: Install wasm-pack
         run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
       - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
+          package-manager-cache: false
       - name: Install SDK deps
         working-directory: web
         run: bun install --frozen-lockfile
       - name: Build SDK (wasm + tsup)
         working-directory: web
         run: bun run build
-      - name: Publish to npm
+      - name: Publish to npm (Trusted Publishing)
         working-directory: web
         run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
 
   # --- Python bindings (ytdown-py) ----------------------------------------
   # The PyPI publish chains off this workflow (like the crates.io publish)
@@ -85,7 +97,9 @@ jobs:
 
   pypi-wheels:
     needs: release-please
-    if: needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch'
+    if: >-
+      needs.release-please.outputs.release_created == 'true' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'pypi' || inputs.target == 'all'))
     runs-on: ${{ matrix.platform.runner }}
     strategy:
       matrix:
@@ -126,7 +140,9 @@ jobs:
 
   publish-pypi:
     needs: [release-please, pypi-wheels]
-    if: needs.release-please.outputs.release_created == 'true' || github.event_name == 'workflow_dispatch'
+    if: >-
+      needs.release-please.outputs.release_created == 'true' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.target == 'pypi' || inputs.target == 'all'))
     runs-on: ubuntu-latest
     permissions:
       # Trusted Publishing (OIDC) — no API token needed.
