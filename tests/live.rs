@@ -74,6 +74,62 @@ async fn downloads_smallest_format() {
     assert!(Path::new(&dest).exists(), "output file should exist");
 }
 
+/// Read a full-length format in two ranged requests: the start, then the
+/// middle. Clients whose `videoplayback` URLs need a PO token serve only the
+/// first few hundred KiB to a few MiB of a URL and then answer 403, which the
+/// smallest-format download above cannot catch.
+#[tokio::test]
+#[ignore = "network"]
+async fn serves_ranges_past_the_first_chunk() {
+    const CHUNK: u64 = 1 << 20;
+
+    let yt = Ytdown::builder().build().expect("build client");
+    let info = yt
+        // "Big Buck Bunny" on the Blender Foundation channel: long-lived, and
+        // (as of 2026-12) one that ANDROID_VR refuses with a bot check, so the
+        // extractor has to fall back to another client.
+        .resolve("https://www.youtube.com/watch?v=aqz-KE-bpKQ")
+        .await
+        .expect("resolve video");
+
+    let video = match info {
+        MediaInfo::Single(v) => v,
+        MediaInfo::Collection(_) => panic!("expected a single video, got a collection"),
+    };
+
+    let fmt = video
+        .formats
+        .iter()
+        .filter(|f| f.filesize.is_some_and(|size| size > 8 * CHUNK))
+        .max_by_key(|f| f.filesize)
+        .expect("a format larger than 8 MiB");
+    let middle = fmt.filesize.expect("filtered on filesize") / 2;
+
+    let http = reqwest::Client::new();
+    for start in [0, middle] {
+        let mut request = http.get(&fmt.url).header(
+            reqwest::header::RANGE,
+            format!("bytes={start}-{}", start + CHUNK - 1),
+        );
+        for (name, value) in &fmt.http_headers {
+            request = request.header(name.as_str(), value.as_str());
+        }
+        let response = request.send().await.expect("ranged request");
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::PARTIAL_CONTENT,
+            "range at byte {start} of itag {:?} should be served",
+            fmt.itag
+        );
+        let body = response.bytes().await.expect("range body");
+        assert_eq!(
+            body.len() as u64,
+            CHUNK,
+            "range at byte {start} should be complete"
+        );
+    }
+}
+
 /// Paginate a known public playlist and assert that lazy entry streaming yields
 /// usable entries without eagerly loading the whole list.
 #[tokio::test]
