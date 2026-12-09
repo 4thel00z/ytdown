@@ -79,6 +79,13 @@ pub(crate) enum ClientKind {
     AndroidVr,
     /// iOS mobile app client.
     Ios,
+    /// Apple Vision Pro app client. It needs neither the player JS nor a PO
+    /// token, and its `videoplayback` URLs serve full-length ranged downloads.
+    /// Like [`ClientKind::AndroidVr`], it answers most videos with
+    /// `LOGIN_REQUIRED` unless the context carries a `visitorData` token. It
+    /// returns no muxed (progressive) formats, and "made for kids" videos are not
+    /// available through it.
+    VisionOs,
     /// Living-room TV (Cobalt) client. The previous embedded TV identity
     /// (`TVHTML5_SIMPLY_EMBEDDED_PLAYER`) was retired by YouTube and now only
     /// answers "YouTube is no longer supported in this application or device".
@@ -96,7 +103,7 @@ pub(crate) struct ClientParams {
     /// `context.client.clientName`.
     pub client_name: &'static str,
     /// Numeric client id sent as the `X-YouTube-Client-Name` header
-    /// (1=WEB, 3=ANDROID, 5=IOS, 7=TVHTML5, 28=ANDROID_VR).
+    /// (1=WEB, 3=ANDROID, 5=IOS, 7=TVHTML5, 28=ANDROID_VR, 101=VISIONOS).
     pub client_name_id: u32,
     /// `context.client.clientVersion`.
     pub client_version: &'static str,
@@ -156,6 +163,19 @@ impl ClientKind {
                     "osVersion": "18.3.2.22D82",
                 }),
             },
+            ClientKind::VisionOs => ClientParams {
+                client_name: "VISIONOS",
+                client_name_id: 101,
+                client_version: "1.02",
+                user_agent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 \
+                             (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+                extras: serde_json::json!({
+                    "deviceMake": "Apple",
+                    "deviceModel": "RealityDevice17,1",
+                    "osName": "visionOS",
+                    "osVersion": "26.5.23O471",
+                }),
+            },
             ClientKind::Tv => ClientParams {
                 client_name: "TVHTML5",
                 client_name_id: 7,
@@ -199,8 +219,8 @@ impl InnerTube {
     /// Build the `context` object for a given client.
     ///
     /// When `visitor_data` is supplied it is merged into `context.client`; some
-    /// clients (notably [`ClientKind::AndroidVr`]) answer `LOGIN_REQUIRED`
-    /// without it.
+    /// clients (notably [`ClientKind::AndroidVr`] and [`ClientKind::VisionOs`])
+    /// answer `LOGIN_REQUIRED` without it.
     fn context(client: ClientKind, visitor_data: Option<&str>) -> serde_json::Value {
         let params = client.params();
         let mut clientv = serde_json::json!({
@@ -708,6 +728,55 @@ mod tests {
         );
         // A mismatched UA/extras would not match the mock and 404 -> error.
         it.player("dQw4w9WgXcQ", ClientKind::Ios, None, None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn visionos_player_request_uses_apple_vision_identity() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/youtubei/v1/player"))
+            .and(|req: &Request| {
+                let header = |name: &str| {
+                    req.headers
+                        .get(name)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string)
+                };
+                let ua_ok = header("user-agent").as_deref()
+                    == Some(
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 \
+                         (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+                    );
+                let cname_ok = header("x-youtube-client-name").as_deref() == Some("101")
+                    && header("x-youtube-client-version").as_deref() == Some("1.02");
+                let body: serde_json::Value = match serde_json::from_slice(&req.body) {
+                    Ok(v) => v,
+                    Err(_) => return false,
+                };
+                let client = &body["context"]["client"];
+                let extras_ok = client["clientName"] == "VISIONOS"
+                    && client["clientVersion"] == "1.02"
+                    && client["deviceMake"] == "Apple"
+                    && client["deviceModel"] == "RealityDevice17,1"
+                    && client["osName"] == "visionOS"
+                    && client["osVersion"] == "26.5.23O471";
+                ua_ok && cname_ok && extras_ok
+            })
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_raw(fixture("player_android.json"), "application/json"),
+            )
+            .mount(&server)
+            .await;
+
+        let it = InnerTube::with_base_url(
+            std::sync::Arc::new(crate::transport::ReqwestClient::new(reqwest::Client::new())),
+            server.uri(),
+        );
+        // A mismatched UA/extras would not match the mock and 404 -> error.
+        it.player("dQw4w9WgXcQ", ClientKind::VisionOs, None, None)
             .await
             .unwrap();
     }

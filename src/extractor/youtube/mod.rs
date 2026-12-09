@@ -191,7 +191,7 @@ impl YoutubeExtractor {
             Err(_) => None,
         };
 
-        // Try clients in order (ANDROID_VR first for ungated download URLs),
+        // Try clients in order (ANDROID_VR, then VISIONOS, for ungated download URLs),
         // falling through on any per-client failure.
         let response = self.fetch_player_with_fallback(&it, id, sts).await?;
 
@@ -259,18 +259,22 @@ impl YoutubeExtractor {
         id: &str,
         sts: Option<u64>,
     ) -> Result<PlayerResponse> {
-        // A `visitorData` session token: the primary ANDROID_VR client answers
-        // LOGIN_REQUIRED without it. Best-effort — `None` simply omits it (and
+        // A `visitorData` session token: the ANDROID_VR and VISIONOS clients
+        // answer LOGIN_REQUIRED without it. Best-effort — `None` simply omits it (and
         // mock servers that don't implement `visitor_id` still work).
         let visitor = it.visitor_data().await;
 
         // ANDROID_VR first: its `videoplayback` URLs are not Proof-of-Origin
         // gated, so full-length downloads succeed without a PO token (the plain
-        // ANDROID/IOS clients now 403 on ranges past ~256 KiB). The rest are
-        // fallbacks for videos VR can't play (age-restricted, embeds, etc.).
+        // ANDROID/IOS clients now 403 on ranges past ~256 KiB). It now answers
+        // most videos with the bot check, so VISIONOS comes next: it needs
+        // neither a PO token nor the player JS, but lacks the muxed itag 18
+        // that ANDROID_VR returns. The rest are fallbacks for videos neither
+        // can play.
         let mut last_err = None;
         for client in [
             ClientKind::AndroidVr,
+            ClientKind::VisionOs,
             ClientKind::Ios,
             ClientKind::Tv,
             ClientKind::Android,
